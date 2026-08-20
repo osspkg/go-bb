@@ -56,11 +56,13 @@ func (v *Buffer) Reset() {
 }
 
 func (v *Buffer) Bytes() []byte {
-	return v.buf[:]
+	result := make([]byte, len(v.buf[:]))
+	copy(result[:], v.buf[:])
+	return result
 }
 
 func (v *Buffer) String() string {
-	return string(v.Bytes())
+	return string(v.buf[:])
 }
 
 func (v *Buffer) Size() int {
