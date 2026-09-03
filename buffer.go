@@ -140,11 +140,7 @@ func (v *Buffer) WriteByte(b byte) error {
 }
 
 func (v *Buffer) WriteRune(r rune) (n int, err error) {
-	n = v.Size()
-	v.buf = utf8.AppendRune(v.buf, r)
-	n = v.Size() - n
-
-	return
+	return v.Write(utf8.AppendRune(nil, r))
 }
 
 func (v *Buffer) WriteTo(w io.Writer) (n int64, err error) {
@@ -152,6 +148,10 @@ func (v *Buffer) WriteTo(w io.Writer) (n int64, err error) {
 }
 
 func (v *Buffer) WriteToN(w io.Writer, size int) (n int64, err error) {
+	if size <= 0 {
+		return 0, fmt.Errorf("invalid chunk size: %d", size)
+	}
+
 	if v.Len() <= 0 {
 		return 0, nil
 	}
@@ -197,12 +197,17 @@ func (v *Buffer) WriteAt(b []byte, off int64) (int, error) {
 	if off < 0 {
 		off = 0
 	}
+	maxInt := int64(^uint(0) >> 1)
+	if off > maxInt || int64(len(b)) > maxInt-off {
+		return 0, fmt.Errorf("write offset out of range")
+	}
 
-	if add := len(b) + int(off) - v.Size(); add > 0 {
+	intOff := int(off)
+	if add := len(b) + intOff - v.Size(); add > 0 {
 		v.buf = append(v.buf, make([]byte, add)...)
 	}
 
-	copy(v.buf[off:], b[:])
+	copy(v.buf[intOff:], b)
 
 	return len(b), nil
 }
@@ -212,6 +217,10 @@ func (v *Buffer) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func (v *Buffer) ReadFromN(r io.Reader, size int) (int64, error) {
+	if size <= 0 {
+		return 0, fmt.Errorf("invalid chunk size: %d", size)
+	}
+
 	n := 0
 	b := make([]byte, size)
 
@@ -219,6 +228,9 @@ func (v *Buffer) ReadFromN(r io.Reader, size int) (int64, error) {
 		m, err := r.Read(b)
 		if m < 0 {
 			return 0, fmt.Errorf("negative read bytes")
+		}
+		if m > len(b) {
+			return 0, fmt.Errorf("reader returned invalid byte count")
 		}
 
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -255,11 +267,12 @@ func (v *Buffer) ReadAt(p []byte, off int64) (int, error) {
 		return 0, fmt.Errorf("got zero buffer")
 	}
 
-	if off < 0 || int(off) >= v.Size() {
+	maxInt := int64(^uint(0) >> 1)
+	if off < 0 || off > maxInt || off >= int64(v.Size()) {
 		return 0, io.EOF
 	}
 
-	n := copy(p[:], v.buf[int(off):])
+	n := copy(p, v.buf[int(off):])
 
 	return n, nil
 }
@@ -454,21 +467,34 @@ const (
 )
 
 func (v *Buffer) Seek(offset int64, whence int) (int64, error) {
+	size := v.Size()
 	switch whence {
 	case SeekStart:
-		v.pos = int(offset)
+		if offset <= 0 {
+			v.pos = 0
+		} else if offset >= int64(size) {
+			v.pos = size
+		} else {
+			v.pos = int(offset)
+		}
 	case SeekCurr:
-		v.pos += int(offset)
+		if offset <= -int64(v.pos) {
+			v.pos = 0
+		} else if offset >= int64(size-v.pos) {
+			v.pos = size
+		} else {
+			v.pos += int(offset)
+		}
 	case SeekEnd:
-		v.pos = v.Size() + int(offset)
+		if offset <= -int64(size) {
+			v.pos = 0
+		} else if offset >= 0 {
+			v.pos = size
+		} else {
+			v.pos = size + int(offset)
+		}
 	default:
 		return 0, fmt.Errorf("invalid whence")
-	}
-
-	if v.pos < 0 {
-		v.pos = 0
-	} else if v.pos > v.Size() {
-		v.pos = v.Size()
 	}
 
 	return int64(v.pos), nil
@@ -481,9 +507,8 @@ func (v *Buffer) Fork(offset, length int) *Buffer {
 		return New(length)
 	}
 
-	before := bl - (length + offset)
-	if before < 0 {
-		length += before
+	if length > bl-offset {
+		length = bl - offset
 	}
 
 	nb := &Buffer{
@@ -505,9 +530,8 @@ func (v *Buffer) Checksum(offset, length int) uint32 {
 		return 0
 	}
 
-	before := bl - (length + offset)
-	if before < 0 {
-		length += before
+	if length > bl-offset {
+		length = bl - offset
 	}
 
 	return crc32.Checksum(v.buf[offset:offset+length], crc32q)

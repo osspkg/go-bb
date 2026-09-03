@@ -1035,10 +1035,10 @@ func TestBytesAndString(t *testing.T) {
 		t.Errorf("String(): expected %q, got %q", data, stringResult)
 	}
 
-	// Изменение возвращенного среза должно влиять на буфер
+	// Изменение возвращенного среза не должно влиять на буфер
 	if len(bytesResult) > 0 {
 		bytesResult[0] = 'X'
-		if buf.buf[0] != 'X' {
+		if buf.buf[0] == 'X' {
 			t.Error("Modifying returned slice modified buffer")
 		}
 	}
