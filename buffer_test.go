@@ -542,6 +542,8 @@ func TestReset(t *testing.T) {
 		buf.Write(data)
 
 		oldCap := cap(buf.buf)
+		oldData := buf.buf
+		oldPtr := &oldData[0]
 		buf.Reset()
 
 		// После сброса большой буфер должен урезаться до maxSize
@@ -556,6 +558,9 @@ func TestReset(t *testing.T) {
 		if oldCap <= maxSize && cap(buf.buf) != oldCap {
 			t.Errorf("Unexpected capacity change: was %d, now %d",
 				oldCap, cap(buf.buf))
+		}
+		if newPtr := &buf.buf[:1][0]; newPtr != oldPtr {
+			t.Error("Reset allocated a new backing array")
 		}
 	})
 }
@@ -613,6 +618,18 @@ func TestTruncate(t *testing.T) {
 			t.Errorf("Expected pos 6 after truncate from out of bounds, got %d", buf.pos)
 		}
 	})
+}
+
+func TestTruncateUTF8Boundary(t *testing.T) {
+	buf := FromBytes([]byte("a€b"))
+	buf.Truncate(1)
+
+	if got := buf.String(); got != "a€" {
+		t.Fatalf("Truncate removed a complete rune: got %q, want %q", got, "a€")
+	}
+	if !utf8.ValidString(buf.String()) {
+		t.Fatal("Truncate produced invalid UTF-8")
+	}
 }
 
 // TestReadBytes тестирует метод ReadBytes
@@ -720,6 +737,25 @@ func TestNextField(t *testing.T) {
 	})
 }
 
+func TestEmptyDelimiters(t *testing.T) {
+	buf := New(16)
+	buf.WriteString("value")
+	buf.Seek(0, SeekStart)
+
+	if _, err := buf.ReadNextBytes(nil); err == nil {
+		t.Fatal("ReadNextBytes accepted an empty delimiter")
+	}
+	if _, err := buf.ReadNextString(""); err == nil {
+		t.Fatal("ReadNextString accepted an empty delimiter")
+	}
+	if _, err := buf.NextField(""); err == nil {
+		t.Fatal("NextField accepted an empty separator")
+	}
+	if buf.Index() != 0 {
+		t.Fatalf("empty delimiter changed cursor to %d", buf.Index())
+	}
+}
+
 // TestWriteTo тестирует метод WriteTo
 func TestWriteTo(t *testing.T) {
 	buf := New(20)
@@ -790,6 +826,68 @@ func TestReadFrom(t *testing.T) {
 		_, err := buf.ReadFrom(errorReader)
 		if err == nil {
 			t.Error("Expected error from ReadFrom")
+		}
+	})
+}
+
+func TestReadFromLimitAndProgress(t *testing.T) {
+	t.Run("limit", func(t *testing.T) {
+		buf := New(1)
+		n, err := buf.ReadFromLimit(strings.NewReader("abcdef"), 3)
+		if err != nil {
+			t.Fatalf("ReadFromLimit returned error: %v", err)
+		}
+		if n != 3 || buf.String() != "abc" {
+			t.Errorf("ReadFromLimit = (%d, %q), want (3, %q)", n, buf.String(), "abc")
+		}
+	})
+
+	t.Run("short reads without errors", func(t *testing.T) {
+		buf := New(1)
+		n, err := buf.ReadFromN(&shortReader{data: []byte("abc")}, 8)
+		if err != nil {
+			t.Fatalf("ReadFromN returned error: %v", err)
+		}
+		if n != 3 || buf.String() != "abc" {
+			t.Errorf("ReadFromN = (%d, %q), want (3, %q)", n, buf.String(), "abc")
+		}
+	})
+
+	t.Run("data with error", func(t *testing.T) {
+		buf := New(1)
+		wantErr := errors.New("read failed")
+		n, err := buf.ReadFromN(&partialErrorReader{err: wantErr}, 8)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("ReadFromN error = %v, want %v", err, wantErr)
+		}
+		if n != 3 || buf.String() != "abc" {
+			t.Errorf("ReadFromN = (%d, %q), want (3, %q)", n, buf.String(), "abc")
+		}
+	})
+
+	t.Run("no progress", func(t *testing.T) {
+		buf := New(1)
+		n, err := buf.ReadFromN(zeroReader{}, 8)
+		if !errors.Is(err, io.ErrNoProgress) {
+			t.Fatalf("ReadFromN error = %v, want io.ErrNoProgress", err)
+		}
+		if n != 0 || buf.Size() != 0 {
+			t.Errorf("ReadFromN = (%d, %q), want (0, empty)", n, buf.String())
+		}
+	})
+
+	t.Run("invalid limit", func(t *testing.T) {
+		if _, err := New(1).ReadFromLimit(strings.NewReader("data"), -1); err == nil {
+			t.Fatal("ReadFromLimit accepted a negative limit")
+		}
+	})
+
+	t.Run("oversized chunk", func(t *testing.T) {
+		if _, err := New(1).ReadFromN(strings.NewReader("data"), maxChunkSize+1); err == nil {
+			t.Fatal("ReadFromN accepted an oversized chunk")
+		}
+		if _, err := New(1).WriteToN(io.Discard, maxChunkSize+1); err == nil {
+			t.Fatal("WriteToN accepted an oversized chunk")
 		}
 	})
 }
@@ -877,14 +975,24 @@ func TestReadAt(t *testing.T) {
 	t.Run("ReadAt near end", func(t *testing.T) {
 		dest := make([]byte, 5)
 		n, err := buf.ReadAt(dest, 8)
-		if err != nil && !errors.Is(err, io.EOF) {
-			t.Errorf("Unexpected error: %v", err)
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("Expected EOF for a short read, got %v", err)
 		}
 		if n != 2 { // только "89" доступно
 			t.Errorf("Expected 2 bytes read, got %d", n)
 		}
 		if string(dest[:n]) != "89" {
 			t.Errorf("Expected '89', got %q", string(dest[:n]))
+		}
+	})
+
+	t.Run("ReadAt with zero buffer", func(t *testing.T) {
+		n, err := buf.ReadAt(nil, int64(buf.Size()))
+		if err != nil {
+			t.Errorf("Unexpected error: %v", err)
+		}
+		if n != 0 {
+			t.Errorf("Expected zero bytes read, got %d", n)
 		}
 	})
 
@@ -1146,6 +1254,35 @@ func (r *errorReader) Read(p []byte) (int, error) {
 	return 0, r.err
 }
 
+type shortReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *shortReader) Read(p []byte) (int, error) {
+	if r.pos == len(r.data) {
+		return 0, io.EOF
+	}
+	p[0] = r.data[r.pos]
+	r.pos++
+	return 1, nil
+}
+
+type partialErrorReader struct {
+	err error
+}
+
+func (r *partialErrorReader) Read(p []byte) (int, error) {
+	n := copy(p, "abc")
+	return n, r.err
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read([]byte) (int, error) {
+	return 0, nil
+}
+
 type errorWriter struct {
 	maxWrites int
 	written   int
@@ -1245,6 +1382,11 @@ func TestBuffer_Fork(t *testing.T) {
 	}
 	if fs.Size() != 10 {
 		t.Errorf("Fork: expected %d, got %d", 20, fs.Size())
+	}
+
+	fs = b.Fork(-1, int(^uint(0)>>1))
+	if fs == nil || fs.Size() != 0 {
+		t.Fatalf("Fork with an invalid range returned %#v, want an empty buffer", fs)
 	}
 }
 

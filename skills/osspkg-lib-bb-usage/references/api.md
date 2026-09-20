@@ -11,7 +11,7 @@ Package `go.osspkg.com/bb` (`package bb`). `Buffer` has mutable cursor state and
 - `Size() int` — total stored bytes.
 - `Len() int` — unread bytes (`Size() - Index()`).
 - `Index() int` — current cursor position.
-- `Reset()` — clears data, moves the cursor to zero, and retains/reduces capacity.
+- `Reset()` — clears data, moves the cursor to zero, and reuses the current backing storage with visible capacity up to 100,000 bytes.
 
 ## Writing
 
@@ -21,23 +21,24 @@ Package `go.osspkg.com/bb` (`package bb`). `Buffer` has mutable cursor state and
 - `WriteRune(r rune) (int, error)` — writes a UTF-8 encoded rune at the cursor, advances it, and returns its byte length.
 - `WriteAt(p []byte, off int64) (int, error)` — writes at an absolute offset without moving the cursor; negative offsets become zero and gaps are zero-filled.
 - `WriteTo(w io.Writer) (int64, error)` — writes unread data using the default chunk size and advances the cursor.
-- `WriteToN(w io.Writer, size int) (int64, error)` — `WriteTo` with an explicit chunk size.
+- `WriteToN(w io.Writer, size int) (int64, error)` — `WriteTo` with an explicit chunk size up to 16 MiB.
 
 ## Reading
 
 - `Read(p []byte) (int, error)` — reads from the cursor and advances it; empty destinations error, exhaustion returns `io.EOF`.
-- `ReadAt(p []byte, off int64) (int, error)` — reads from an absolute offset without changing the cursor.
+- `ReadAt(p []byte, off int64) (int, error)` — reads from an absolute offset without changing the cursor; returns `io.EOF` for a short read.
 - `ReadByte() (byte, error)` — reads one byte; exhaustion returns `io.EOF`.
 - `UnreadByte() error` — moves the cursor back one byte; errors at the beginning.
 - `ReadRune() (rune, int, error)` — decodes and consumes one UTF-8 rune, returning rune and byte width.
 - `UnreadRune() error` — moves to the start of the previous UTF-8 rune; errors at the beginning.
 - `ReadBytes(delim byte) ([]byte, error)` — reads through a byte delimiter, including it when found.
 - `ReadString(delim byte) (string, error)` — `ReadBytes` converted to a string.
-- `ReadNextBytes(delim []byte) ([]byte, error)` — reads through a byte-slice delimiter, including it when found.
-- `ReadNextString(delim string) (string, error)` — `ReadNextBytes` converted to a string.
-- `NextField(sep string) ([]byte, error)` — returns bytes before the separator and consumes it when present.
+- `ReadNextBytes(delim []byte) ([]byte, error)` — reads through a byte-slice delimiter, including it when found; empty delimiters return an error.
+- `ReadNextString(delim string) (string, error)` — `ReadNextBytes` converted to a string; empty delimiters return an error.
+- `NextField(sep string) ([]byte, error)` — returns bytes before the separator and consumes it when present; empty separators return an error.
 - `ReadFrom(r io.Reader) (int64, error)` — appends data from an `io.Reader` using the default chunk size.
-- `ReadFromN(r io.Reader, size int) (int64, error)` — appends data using an explicit chunk size.
+- `ReadFromN(r io.Reader, size int) (int64, error)` — appends data using an explicit chunk size up to 16 MiB.
+- `ReadFromLimit(r io.Reader, limit int64) (int64, error)` — appends at most `limit` bytes using the default chunk size; use it for untrusted or unbounded readers.
 
 ## Cursor and ranges
 

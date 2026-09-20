@@ -17,6 +17,7 @@ Use this skill when implementing or reviewing Go code that should use `go.osspkg
 - Remember that `FromBytes` starts with its cursor at the end of the input. Call `Seek(0, bb.SeekStart)` before reading it.
 - Use `Next` when a copied byte slice is sufficient; use `Read`/`ReadAt` when `io.Reader` semantics or an offset are needed.
 - Check errors from reads and seeks. Empty reads return an error, exhausted reads return `io.EOF`, and seek positions are clamped to the buffer bounds.
+- Use `ReadFromLimit` when reading from an untrusted or unbounded source; `ReadFrom` and `ReadFromN` preserve read-until-EOF semantics.
 - Do not share one `Buffer` between goroutines without external synchronization; the implementation has mutable cursor state and no internal mutex.
 
 Read [references/examples.md](references/examples.md) for focused, copyable examples and [references/api.md](references/api.md) for the complete method and constant reference.

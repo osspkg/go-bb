@@ -15,7 +15,11 @@ import (
 	"unicode/utf8"
 )
 
-const packSize = math.MaxUint16
+const (
+	packSize                 = math.MaxUint16
+	maxChunkSize             = 16 << 20
+	maxConsecutiveEmptyReads = 100
+)
 
 type Buffer struct {
 	buf []byte
@@ -46,7 +50,7 @@ func New(size int) *Buffer {
 const maxSize = 100000
 
 func (v *Buffer) Reset() {
-	if len(v.buf) > maxSize {
+	if cap(v.buf) > maxSize {
 		v.buf = v.buf[:0:maxSize]
 	} else {
 		v.buf = v.buf[:0]
@@ -88,15 +92,8 @@ func (v *Buffer) Truncate(c int) {
 		return
 	}
 
-	for i := 1; i <= 4 && n-i >= 0; i++ {
-		off := n - i
-
-		if utf8.RuneStart(v.buf[off]) {
-			if v.buf[off] > utf8.RuneSelf {
-				n = off
-			}
-			break
-		}
+	for i := 0; i < utf8.UTFMax && n > 0 && !utf8.RuneStart(v.buf[n]); i++ {
+		n--
 	}
 
 	v.buf = v.buf[:n]
@@ -147,9 +144,19 @@ func (v *Buffer) WriteTo(w io.Writer) (n int64, err error) {
 	return v.WriteToN(w, packSize)
 }
 
-func (v *Buffer) WriteToN(w io.Writer, size int) (n int64, err error) {
+func validateChunkSize(size int) error {
 	if size <= 0 {
-		return 0, fmt.Errorf("invalid chunk size: %d", size)
+		return fmt.Errorf("invalid chunk size: %d", size)
+	}
+	if size > maxChunkSize {
+		return fmt.Errorf("chunk size exceeds maximum: %d", size)
+	}
+	return nil
+}
+
+func (v *Buffer) WriteToN(w io.Writer, size int) (n int64, err error) {
+	if err := validateChunkSize(size); err != nil {
+		return 0, err
 	}
 
 	if v.Len() <= 0 {
@@ -217,35 +224,69 @@ func (v *Buffer) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func (v *Buffer) ReadFromN(r io.Reader, size int) (int64, error) {
-	if size <= 0 {
-		return 0, fmt.Errorf("invalid chunk size: %d", size)
+	if err := validateChunkSize(size); err != nil {
+		return 0, err
 	}
 
-	n := 0
+	return v.readFromN(r, size, -1)
+}
+
+// ReadFromLimit appends at most limit bytes from r. A zero limit performs no read.
+func (v *Buffer) ReadFromLimit(r io.Reader, limit int64) (int64, error) {
+	if limit < 0 {
+		return 0, fmt.Errorf("invalid read limit: %d", limit)
+	}
+
+	return v.readFromN(r, packSize, limit)
+}
+
+func (v *Buffer) readFromN(r io.Reader, size int, limit int64) (int64, error) {
+	if limit == 0 {
+		return 0, nil
+	}
+
+	n := int64(0)
 	b := make([]byte, size)
+	emptyReads := 0
 
 	for {
-		m, err := r.Read(b)
+		readBuffer := b
+		if limit > 0 {
+			remaining := limit - n
+			if remaining < int64(len(readBuffer)) {
+				readBuffer = readBuffer[:int(remaining)]
+			}
+		}
+
+		m, err := r.Read(readBuffer)
 		if m < 0 {
-			return 0, fmt.Errorf("negative read bytes")
+			return n, fmt.Errorf("negative read bytes")
 		}
-		if m > len(b) {
-			return 0, fmt.Errorf("reader returned invalid byte count")
-		}
-
-		if err != nil && !errors.Is(err, io.EOF) {
-			return 0, err
+		if m > len(readBuffer) {
+			return n, fmt.Errorf("reader returned invalid byte count")
 		}
 
-		n += m
+		if m > 0 {
+			emptyReads = 0
+			n += int64(m)
+			v.buf = append(v.buf, readBuffer[:m]...)
+		} else if err == nil {
+			emptyReads++
+			if emptyReads >= maxConsecutiveEmptyReads {
+				return n, io.ErrNoProgress
+			}
+		}
 
-		v.buf = append(v.buf, b[:m]...)
-		if m < size || errors.Is(err, io.EOF) {
-			break
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return n, nil
+			}
+			return n, err
+		}
+		if limit > 0 && n >= limit {
+			return n, nil
 		}
 	}
-
-	return int64(n), nil
 }
 
 func (v *Buffer) Read(p []byte) (int, error) {
@@ -263,16 +304,21 @@ func (v *Buffer) Read(p []byte) (int, error) {
 }
 
 func (v *Buffer) ReadAt(p []byte, off int64) (int, error) {
-	if len(p) == 0 {
-		return 0, fmt.Errorf("got zero buffer")
-	}
-
 	maxInt := int64(^uint(0) >> 1)
 	if off < 0 || off > maxInt || off >= int64(v.Size()) {
+		if len(p) == 0 && off == int64(v.Size()) {
+			return 0, nil
+		}
 		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
 	}
 
 	n := copy(p, v.buf[int(off):])
+	if n < len(p) {
+		return n, io.EOF
+	}
 
 	return n, nil
 }
@@ -400,6 +446,9 @@ func (v *Buffer) ReadBytes(delim byte) ([]byte, error) {
 }
 
 func (v *Buffer) ReadNextBytes(delim []byte) ([]byte, error) {
+	if len(delim) == 0 {
+		return nil, fmt.Errorf("empty delimiter")
+	}
 	if v.Len() == 0 {
 		return nil, io.EOF
 	}
@@ -418,6 +467,9 @@ func (v *Buffer) ReadNextBytes(delim []byte) ([]byte, error) {
 }
 
 func (v *Buffer) NextField(sep string) (field []byte, err error) {
+	if sep == "" {
+		return nil, fmt.Errorf("empty separator")
+	}
 	if v.Len() == 0 {
 		return nil, io.EOF
 	}
@@ -503,8 +555,8 @@ func (v *Buffer) Seek(offset int64, whence int) (int64, error) {
 func (v *Buffer) Fork(offset, length int) *Buffer {
 	bl := len(v.buf)
 
-	if offset < 0 || length < 0 || bl < offset {
-		return New(length)
+	if offset < 0 || length < 0 || offset > bl {
+		return New(0)
 	}
 
 	if length > bl-offset {

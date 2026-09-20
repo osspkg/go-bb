@@ -10,11 +10,11 @@ Buffer, bytes.Reader, and adds powerful seeking, slicing, and streaming operatio
 - 🔍 **Seekable** - move read position forward/backward
 - 📝 **Multiple write methods** - bytes, strings, runes, and direct writes
 - 📖 **Multiple read methods** - bytes, strings, runes, delimited reads
-- ✂️ **Buffer slicing** - fork sub-buffers without copying
+- ✂️ **Buffer slicing** - fork independent copied sub-buffers
 - 🧮 **Checksum calculation** - built-in CRC32 support
 - 🔄 **Stream operations** - ReadFrom/WriteTo with chunked transfers
 - 🎯 **Position management** - discard, resume, and truncate operations
-- 🧵 **Thread-safe design** for single goroutine usage
+- 🧵 **Single-goroutine cursor** - synchronize externally for concurrent use
 
 ## Installation
 
@@ -41,6 +41,8 @@ func main() {
     buf.WriteByte('W')
     buf.WriteRune('o')
     buf.Write([]byte("rld!"))
+
+    buf.Seek(0, bb.SeekStart)
     
     // Read data
     data := make([]byte, 13)
@@ -95,6 +97,7 @@ buf.ReadFrom(reader)
 
 ```go
 buf := bb.FromBytes([]byte("Hello\nWorld\nGo"))
+buf.Seek(0, bb.SeekStart)
 
 // Read bytes
 b, _ := buf.ReadByte() // 'H'
@@ -117,6 +120,7 @@ field, _ := buf.NextField("Go") // returns data before "Go"
 
 ```go
 buf := bb.FromBytes([]byte("Hello World"))
+buf.Seek(0, bb.SeekStart)
 
 // Get current position
 pos := buf.Index() // 0
@@ -168,8 +172,8 @@ partial := buf.Checksum(5, 10)
 ```go
 buf := bb.FromBytes([]byte("Hello 世界"))
 
-// Truncate to 8 bytes (aware of UTF-8 boundaries)
-buf.Truncate(8) // Safely truncates at rune boundaries
+// Remove 3 bytes (aware of UTF-8 boundaries)
+buf.Truncate(3) // Safely truncates at rune boundaries
 
 fmt.Println(buf.String()) // "Hello 世" (not corrupted)
 ```
@@ -178,9 +182,14 @@ fmt.Println(buf.String()) // "Hello 世" (not corrupted)
 
 ```go
 buf := bb.New(1024)
+reader := strings.NewReader("streamed input")
 
 // Read from reader with custom chunk size
 n, err := buf.ReadFromN(reader, 4096)
+
+// Read at most 1 MiB from an untrusted or unbounded reader
+limitedReader := strings.NewReader("untrusted input")
+n, err = buf.ReadFromLimit(limitedReader, 1<<20)
 
 // Write to writer with custom chunk size
 n, err := buf.WriteToN(writer, 1024)
@@ -242,6 +251,7 @@ type Buffer struct { ... }
 ### Streaming
 - `ReadFrom(r io.Reader) (int64, error)`
 - `ReadFromN(r io.Reader, size int) (int64, error)`
+- `ReadFromLimit(r io.Reader, limit int64) (int64, error)`
 - `WriteTo(w io.Writer) (int64, error)`
 - `WriteToN(w io.Writer, size int) (int64, error)`
 
